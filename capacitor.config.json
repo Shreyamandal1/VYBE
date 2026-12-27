@@ -1,0 +1,10 @@
+{
+  "appId": "com.vybe.music",
+  "appName": "VYBE",
+  "webDir": "dist",
+  "plugins": {
+    "CapacitorMediaSession": {
+      "foregroundService": "always"
+    }
+  }
+}
