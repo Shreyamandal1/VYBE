@@ -8,7 +8,9 @@ android {
 }
 
 dependencies {
+    implementation project(':capacitor-filesystem')
     implementation project(':capgo-capacitor-media-session')
+    implementation project(':capgo-capacitor-native-audio')
 
 }
 

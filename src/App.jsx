@@ -1,5 +1,8 @@
 import { useRef, useState, useEffect } from 'react'
 import { MediaSession } from '@capgo/capacitor-media-session'
+import { NativeAudio } from '@capgo/capacitor-native-audio'
+import { Capacitor } from '@capacitor/core'
+import { Filesystem, Directory } from '@capacitor/filesystem'
 import {
   Home, Search, Library, Plus, Heart, Play, Pause,
   SkipBack, SkipForward, Volume2, Music2, Compass,
@@ -81,6 +84,10 @@ function shuffleIds(ids) {
 function App() {
   const audioRef = useRef(null)
   const mediaActionHandlersRef = useRef({})
+  const nativeActiveAssetIdRef = useRef(null)
+  const nativeConfiguredRef = useRef(false)
+  const nativeListenersRef = useRef([])
+  const nativePlaybackRequestRef = useRef(0)
   const activeObjectUrlRef = useRef(null)
   const shuffleQueueRef = useRef(null)
   const onlineQueueRef = useRef(null)
@@ -154,6 +161,77 @@ function App() {
   }, [])
 
   useEffect(() => {
+    if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') {
+      return undefined
+    }
+
+    let cancelled = false
+    const listeners = []
+
+    const initializeNativeAudio = async () => {
+      try {
+        await NativeAudio.configure({
+          focus: true,
+          background: true,
+      backgroundPlayback: true,
+          showNotification: true,
+          progressInterval: 1,
+          seekBackwardSeconds: 15,
+          seekForwardSeconds: 30,
+        })
+
+        if (cancelled) return
+        nativeConfiguredRef.current = true
+
+        listeners.push(await NativeAudio.addListener('playbackState', event => {
+          if (event.assetId !== nativeActiveAssetIdRef.current) return
+          setPlaying(event.isPlaying)
+          setPlayerLoading(false)
+          if (Number.isFinite(event.currentTime)) setProgress(event.currentTime)
+          if (Number.isFinite(event.duration) && event.duration > 0) {
+            setDuration(event.duration)
+          }
+        }))
+
+        listeners.push(await NativeAudio.addListener('currentTime', event => {
+          if (event.assetId !== nativeActiveAssetIdRef.current) return
+          if (Number.isFinite(event.currentTime)) setProgress(event.currentTime)
+        }))
+
+        listeners.push(await NativeAudio.addListener('progress', event => {
+          if (event.assetId !== nativeActiveAssetIdRef.current) return
+          if (Number.isFinite(event.position)) setProgress(event.position)
+          if (Number.isFinite(event.duration) && event.duration > 0) {
+            setDuration(event.duration)
+          }
+        }))
+
+        listeners.push(await NativeAudio.addListener('complete', event => {
+          if (event.assetId !== nativeActiveAssetIdRef.current) return
+          nativeActiveAssetIdRef.current = null
+          setPlaying(false)
+          setPlayerLoading(false)
+          mediaActionHandlersRef.current.changeTrack?.(1, true)
+        }))
+
+        nativeListenersRef.current = listeners
+        console.log('VYBE NativeAudio initialized for Android.')
+      } catch (error) {
+        console.error('VYBE NativeAudio initialization failed:', error)
+        nativeConfiguredRef.current = false
+      }
+    }
+
+    initializeNativeAudio()
+
+    return () => {
+      cancelled = true
+      nativeListenersRef.current = []
+      listeners.forEach(listener => listener.remove().catch(() => {}))
+    }
+  }, [])
+
+  useEffect(() => {
     localStorage.setItem('vybe_playlists', JSON.stringify(playlists))
   }, [playlists])
 
@@ -198,8 +276,22 @@ function App() {
       .catch(reportPlaybackError)
   }
 
-  const playBengaliTrack = (track, collection = bengaliMusicCatalog, preserveQueue = false) => {
+  const playBengaliTrack = async (track, collection = bengaliMusicCatalog, preserveQueue = false) => {
     if (!track) return
+
+    const nativeRequestId = ++nativePlaybackRequestRef.current
+    const previousNativeAssetId = nativeActiveAssetIdRef.current
+    if (previousNativeAssetId) {
+      nativeActiveAssetIdRef.current = null
+      try {
+        await NativeAudio.stop({ assetId: previousNativeAssetId })
+      } catch {}
+      try {
+        await NativeAudio.unload({ assetId: previousNativeAssetId })
+      } catch {}
+    }
+    if (nativeRequestId !== nativePlaybackRequestRef.current) return
+
     const selectedTrack = findBengaliTrackById(track.id) || track
     if (bengaliCurrentId === selectedTrack.id) {
       if (!selectedTrack.youtubeVideoId) {
@@ -246,9 +338,97 @@ function App() {
     setPlaybackError(selectedTrack.youtubeVideoId ? '' : 'In-app playback unavailable: this song has no verified YouTube video ID.')
   }
 
+  const playNativeOnlineTrack = async (track) => {
+    const requestId = ++nativePlaybackRequestRef.current
+    const assetId = `vybe-${track.id}`
+
+    try {
+      if (!nativeConfiguredRef.current) {
+        throw new Error('Native audio is not initialized yet. Please try again.')
+      }
+
+      const previousAssetId = nativeActiveAssetIdRef.current
+      if (previousAssetId) {
+        nativeActiveAssetIdRef.current = null
+        try {
+          await NativeAudio.stop({ assetId: previousAssetId })
+        } catch {}
+        try {
+          await NativeAudio.unload({ assetId: previousAssetId })
+        } catch {}
+      }
+
+      if (requestId !== nativePlaybackRequestRef.current) return
+
+      const source = track.url
+      const isRemote = /^https?:\/\//i.test(source)
+      const assetPath = isRemote
+        ? source
+        : source.replace(/^\/+/, '').replace(/^public\//, '')
+
+      await NativeAudio.preload({
+        assetId,
+        assetPath,
+        isUrl: isRemote,
+        volume: muted ? 0.1 : Math.max(0.1, volume / 100),
+        notificationMetadata: {
+          title: track.title || 'VYBE',
+          artist: track.artist || 'Unknown artist',
+          album: track.album || 'VYBE',
+        },
+      })
+
+      if (requestId !== nativePlaybackRequestRef.current) {
+        await NativeAudio.unload({ assetId }).catch(() => {})
+        return
+      }
+
+      nativeActiveAssetIdRef.current = assetId
+      await NativeAudio.play({ assetId })
+
+      if (requestId !== nativePlaybackRequestRef.current) return
+
+      setPlaying(true)
+      setPlayerLoading(false)
+      setPlaybackError('')
+    } catch (error) {
+      if (requestId !== nativePlaybackRequestRef.current) return
+      nativeActiveAssetIdRef.current = null
+      setPlaying(false)
+      setPlayerLoading(false)
+      setPlaybackError(`Native playback failed: ${error?.message || error}`)
+      console.error('VYBE native playback error:', error)
+    }
+  }
+
   const playTrack = (index, preserveShuffleQueue = false) => {
     const audio = audioRef.current
     if (!audio) return
+    const track = tracks[index]
+    if (!track) return
+
+    if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+      bengaliEmbedPlayerRef.current?.pauseVideo()
+      setBengaliCurrentId(null)
+      bengaliQueueRef.current = null
+      if (activeObjectUrlRef.current) {
+        URL.revokeObjectURL(activeObjectUrlRef.current)
+        activeObjectUrlRef.current = null
+      }
+      if (!preserveShuffleQueue) onlineQueueRef.current = null
+      if (shuffle && !preserveShuffleQueue) {
+        shuffleQueueRef.current = makeShuffleQueue('online', track.id)
+      }
+      setOfflineCurrentId(null)
+      setCurrent(index)
+      setProgress(0)
+      setDuration(0)
+      setPlayerLoading(true)
+      setPlaybackError('')
+      audio.pause()
+      playNativeOnlineTrack(track)
+      return
+    }
     bengaliEmbedPlayerRef.current?.pauseVideo()
     setBengaliCurrentId(null)
     bengaliQueueRef.current = null
@@ -300,25 +480,130 @@ function App() {
     }
   }
 
-  const playOfflineTrack = (track, preserveShuffleQueue = false) => {
+  const playOfflineTrack = async (track, preserveShuffleQueue = false) => {
     const audio = audioRef.current
     if (!audio) return
+
     bengaliEmbedPlayerRef.current?.pauseVideo()
     setBengaliCurrentId(null)
     bengaliQueueRef.current = null
-    if (activeObjectUrlRef.current) URL.revokeObjectURL(activeObjectUrlRef.current)
+
+    if (activeObjectUrlRef.current) {
+      URL.revokeObjectURL(activeObjectUrlRef.current)
+      activeObjectUrlRef.current = null
+    }
+
     if (shuffle && !preserveShuffleQueue) {
       shuffleQueueRef.current = makeShuffleQueue('offline', track.id)
     }
-    const objectUrl = URL.createObjectURL(track.audioBlob)
-    activeObjectUrlRef.current = objectUrl
+
     setCurrent(null)
     setOfflineCurrentId(track.id)
     setProgress(0)
     setDuration(0)
     setPlayerLoading(true)
+    setPlaying(false)
     setPlaybackError('')
     audio.pause()
+
+    if (
+      Capacitor.isNativePlatform() &&
+      Capacitor.getPlatform() === 'android'
+    ) {
+      const requestId = ++nativePlaybackRequestRef.current
+      const assetId = `vybe-offline-${String(track.id).replace(/[^a-zA-Z0-9_-]/g, '-')}`
+
+      try {
+        if (!nativeConfiguredRef.current) {
+          throw new Error('Native audio is not initialized yet. Please try again.')
+        }
+
+        const previousAssetId = nativeActiveAssetIdRef.current
+        if (previousAssetId) {
+          nativeActiveAssetIdRef.current = null
+          try {
+            await NativeAudio.stop({ assetId: previousAssetId })
+          } catch {}
+          try {
+            await NativeAudio.unload({ assetId: previousAssetId })
+          } catch {}
+        }
+
+        if (requestId !== nativePlaybackRequestRef.current) return
+
+        if (!track.audioBlob || !track.audioBlob.size) {
+          throw new Error('Downloaded audio file is missing or empty.')
+        }
+
+        const mime = track.audioBlob.type || 'audio/mpeg'
+        const extension = mime.includes('wav') ? 'wav'
+          : mime.includes('ogg') ? 'ogg'
+          : mime.includes('aac') ? 'aac'
+          : mime.includes('mp4') ? 'm4a'
+          : 'mp3'
+
+        const base64Data = await new Promise((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onload = () => {
+            const result = String(reader.result || '')
+            const comma = result.indexOf(',')
+            if (comma < 0) reject(new Error('Could not convert offline audio.'))
+            else resolve(result.slice(comma + 1))
+          }
+          reader.onerror = () => reject(reader.error || new Error('Could not read offline audio.'))
+          reader.readAsDataURL(track.audioBlob)
+        })
+
+        if (requestId !== nativePlaybackRequestRef.current) return
+
+        const savedFile = await Filesystem.writeFile({
+          path: `offline-music/${assetId}.${extension}`,
+          data: base64Data,
+          directory: Directory.Data,
+          recursive: true,
+        })
+
+        if (requestId !== nativePlaybackRequestRef.current) return
+
+        await NativeAudio.preload({
+          assetId,
+          assetPath: savedFile.uri,
+          isUrl: true,
+          volume: muted ? 0.1 : Math.max(0.1, volume / 100),
+          notificationMetadata: {
+            title: track.title || 'VYBE',
+            artist: track.artist || 'Unknown artist',
+            album: track.album || 'Offline music',
+          },
+        })
+
+        if (requestId !== nativePlaybackRequestRef.current) {
+          await NativeAudio.unload({ assetId }).catch(() => {})
+          return
+        }
+
+        nativeActiveAssetIdRef.current = assetId
+        await NativeAudio.play({ assetId })
+
+        if (requestId !== nativePlaybackRequestRef.current) return
+
+        setPlaying(true)
+        setPlayerLoading(false)
+        setPlaybackError('')
+      } catch (error) {
+        if (requestId !== nativePlaybackRequestRef.current) return
+        nativeActiveAssetIdRef.current = null
+        setPlaying(false)
+        setPlayerLoading(false)
+        setPlaybackError(`Offline native playback failed: ${error?.message || error}`)
+        console.error('VYBE offline native playback error:', error)
+      }
+
+      return
+    }
+
+    const objectUrl = URL.createObjectURL(track.audioBlob)
+    activeObjectUrlRef.current = objectUrl
     audio.src = objectUrl
     audio.load()
     audio.volume = volume / 100
@@ -443,6 +728,34 @@ function App() {
       }
       return
     }
+    const nativeAssetId = nativeActiveAssetIdRef.current
+
+    if (
+      Capacitor.isNativePlatform() &&
+      Capacitor.getPlatform() === 'android' &&
+      nativeAssetId
+    ) {
+      if (playing) {
+        NativeAudio.pause({ assetId: nativeAssetId })
+          .then(() => setPlaying(false))
+          .catch(error => {
+            console.error('Native pause failed:', error)
+            setPlaybackError(`Pause failed: ${error?.message || error}`)
+          })
+      } else {
+        NativeAudio.resume({ assetId: nativeAssetId })
+          .then(() => {
+            setPlaying(true)
+            setPlaybackError('')
+          })
+          .catch(error => {
+            console.error('Native resume failed:', error)
+            setPlaybackError(`Resume failed: ${error?.message || error}`)
+          })
+      }
+      return
+    }
+
     const audio = audioRef.current
     if (!audio) return
     if (current === null && offlineCurrentId === null) {
@@ -639,6 +952,21 @@ function App() {
       setProgress(value)
       return
     }
+    const nativeAssetId = nativeActiveAssetIdRef.current
+    if (
+      Capacitor.isNativePlatform() &&
+      Capacitor.getPlatform() === 'android' &&
+      nativeAssetId
+    ) {
+      NativeAudio.setCurrentTime({ assetId: nativeAssetId, time: value })
+        .then(() => setProgress(value))
+        .catch(error => {
+          console.error('Native seek failed:', error)
+          setPlaybackError(`Seek failed: ${error?.message || error}`)
+        })
+      return
+    }
+
     const audio = audioRef.current
     if (!audio || !Number.isFinite(audio.duration)) return
     audio.currentTime = value
@@ -655,6 +983,19 @@ function App() {
       if (nextVolume === 0) bengaliEmbedPlayerRef.current?.mute()
       else bengaliEmbedPlayerRef.current?.unMute()
     }
+    const nativeAssetId = nativeActiveAssetIdRef.current
+    if (nativeAssetId && Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+      NativeAudio.setVolume({
+        assetId: nativeAssetId,
+        volume: Math.max(0.1, nextVolume / 100),
+      }).catch(error => console.error('Native volume change failed:', error))
+
+      if (nextVolume === 0) {
+        NativeAudio.pause({ assetId: nativeAssetId }).catch(() => {})
+        setPlaying(false)
+      }
+    }
+
     if (audioRef.current) {
       audioRef.current.volume = nextVolume / 100
       audioRef.current.muted = false
@@ -672,6 +1013,22 @@ function App() {
       if (nextMuted) bengaliEmbedPlayerRef.current?.mute()
       else bengaliEmbedPlayerRef.current?.unMute()
     }
+    const nativeAssetId = nativeActiveAssetIdRef.current
+    if (nativeAssetId && Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+      if (nextMuted) {
+        NativeAudio.pause({ assetId: nativeAssetId })
+          .then(() => setPlaying(false))
+          .catch(error => console.error('Native mute failed:', error))
+      } else {
+        NativeAudio.setVolume({
+          assetId: nativeAssetId,
+          volume: Math.max(0.1, (volume || lastVolumeRef.current) / 100),
+        }).then(() => NativeAudio.resume({ assetId: nativeAssetId }))
+          .then(() => setPlaying(true))
+          .catch(error => console.error('Native unmute failed:', error))
+      }
+    }
+
     if (audioRef.current) {
       if (!nextMuted && volume === 0) {
         setVolume(lastVolumeRef.current)
