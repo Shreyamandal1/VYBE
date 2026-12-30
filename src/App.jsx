@@ -83,7 +83,13 @@ function shuffleIds(ids) {
 }
 
 function App() {
-  const [authData, setAuthData] = useState(null)
+  const [authData, setAuthData] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('vybe_auth') || 'null')
+    } catch {
+      return null
+    }
+  })
   const audioRef = useRef(null)
   const mediaActionHandlersRef = useRef({})
   const nativeActiveAssetIdRef = useRef(null)
@@ -1202,7 +1208,10 @@ function App() {
     updateMediaSession()
   }, [selectedTrack, playing, progress, duration, bengaliCurrentId])
 
-  if (!authData) return <Auth onLogin={setAuthData} />
+  if (!authData) return <Auth onLogin={(data) => {
+    localStorage.setItem('vybe_auth', JSON.stringify(data))
+    setAuthData(data)
+  }} />
 
   return (
     <div className="app">
@@ -1255,7 +1264,14 @@ function App() {
       <main className="main">
         <header className="topbar">
           <div className="nav-arrows"><button onClick={() => setActive('Home')}>‹</button><button onClick={() => setActive('Search')}>›</button></div>
-          <div className="profile"><span className="avatar">V</span> Guest User</div>
+          <div className="profile">
+            <span className="avatar">{(authData?.user?.name || 'V').charAt(0).toUpperCase()}</span>
+            <span>{authData?.user?.name || 'User'}</span>
+            <button onClick={() => {
+              localStorage.removeItem('vybe_auth')
+              setAuthData(null)
+            }}>Logout</button>
+          </div>
         </header>
 
         {active === 'Home' && <>
