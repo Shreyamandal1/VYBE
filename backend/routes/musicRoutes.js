@@ -5,7 +5,7 @@ const { stat } = require('fs/promises');
 const path = require('path');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
-const musicLibrary = require('../../frontend/src/data/musicLibrary.json');
+const musicLibrary = require('../../src/data/musicLibrary.json');
 
 const allowedTracks = {
   1: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3',
@@ -13,7 +13,7 @@ const allowedTracks = {
   3: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-3.mp3',
   4: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-4.mp3'
 };
-const libraryAudioDirectory = path.resolve(__dirname, '../../frontend/public/music');
+const libraryAudioDirectory = path.resolve(__dirname, '../../public/music');
 const libraryAudioFiles = new Map(musicLibrary.map(track => [
   String(track.id),
   path.join(libraryAudioDirectory, path.basename(track.url))
