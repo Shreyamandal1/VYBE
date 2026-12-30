@@ -622,7 +622,7 @@ function App() {
     try {
       setDownloadProgress(previous => ({ ...previous, [track.id]: { loaded: 0, total: null } }))
       setDownloadMessage('')
-      const response = await fetch(`http://localhost:5001/api/music/download/${track.id}`)
+      const response = await fetch(`https://vybe-0ipr.onrender.com/api/music/download/${track.id}`)
       if (!response.ok) {
         let message = `Download service returned ${response.status}`
         if (response.headers.get('content-type')?.includes('application/json')) {

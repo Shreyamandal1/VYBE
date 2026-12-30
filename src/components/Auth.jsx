@@ -21,7 +21,7 @@ function Auth({ onLogin }) {
       const endpoint = mode === 'signup' ? 'signup' : 'login'
 
       const response = await axios.post(
-        `http://localhost:5001/api/auth/${endpoint}`,
+        `https://vybe-0ipr.onrender.com/api/auth/${endpoint}`,
         mode === 'signup'
           ? { name, email, password }
           : { email, password }
