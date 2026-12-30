@@ -10,6 +10,7 @@ import {
   VolumeX, Shuffle, Repeat, Repeat1, Maximize2, ChevronDown
 } from 'lucide-react'
 import './App.css'
+import Auth from './components/Auth'
 import { saveOfflineTrack, getOfflineTracks, removeOfflineTrack } from './utils/offlineStorage'
 import BengaliEmbedPlayer from './components/BengaliEmbedPlayer'
 import musicLibrary from './data/musicLibrary.json'
@@ -82,6 +83,7 @@ function shuffleIds(ids) {
 }
 
 function App() {
+  const [authData, setAuthData] = useState(null)
   const audioRef = useRef(null)
   const mediaActionHandlersRef = useRef({})
   const nativeActiveAssetIdRef = useRef(null)
@@ -1199,6 +1201,8 @@ function App() {
 
     updateMediaSession()
   }, [selectedTrack, playing, progress, duration, bengaliCurrentId])
+
+  if (!authData) return <Auth onLogin={setAuthData} />
 
   return (
     <div className="app">
